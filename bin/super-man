@@ -1,0 +1,548 @@
+#!/usr/bin/env bash
+# super-man — Manual práctico interactivo de Linux (Fedora / ASO)
+
+set -u
+
+VERSION="1.0.0"
+DEFAULT_REPO="TU-USUARIO/super-man"
+DEFAULT_BRANCH="main"
+
+TMP_CLEANUP=""
+cleanup() {
+    if [ -n "$TMP_CLEANUP" ] && [ -e "$TMP_CLEANUP" ]; then
+        rm -rf "$TMP_CLEANUP"
+    fi
+}
+trap cleanup EXIT
+
+# Cargar configuración opcional (sistema, usuario real bajo sudo y usuario actual)
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/super-man"
+CONFIG_FILE="$CONFIG_DIR/config"
+[ -f "/etc/super-man.conf" ] && source "/etc/super-man.conf"
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    SUDO_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+    [ -n "$SUDO_HOME" ] && [ -f "$SUDO_HOME/.config/super-man/config" ] && source "$SUDO_HOME/.config/super-man/config"
+fi
+[ -f "$CONFIG_FILE" ] && source "$CONFIG_FILE"
+
+REPO="${SUPERMAN_REPO:-$DEFAULT_REPO}"
+BRANCH="${SUPERMAN_BRANCH:-$DEFAULT_BRANCH}"
+
+resolve_script_path() {
+    local src="${BASH_SOURCE[0]}"
+    if command -v readlink >/dev/null 2>&1; then
+        readlink -f "$src" 2>/dev/null || echo "$src"
+    else
+        echo "$src"
+    fi
+}
+
+SCRIPT_PATH="$(resolve_script_path)"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd)"
+
+find_doc() {
+    local candidates=(
+        "${SUPERMAN_DOC:-}"
+        "${XDG_DATA_HOME:-$HOME/.local/share}/super-man/super-man.md"
+        "/usr/local/share/super-man/super-man.md"
+        "/usr/share/super-man/super-man.md"
+        "$SCRIPT_DIR/../docs/super-man.md"
+        "$SCRIPT_DIR/super-man.md"
+    )
+    local path
+    for path in "${candidates[@]}"; do
+        if [ -n "$path" ] && [ -r "$path" ]; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    done
+    return 1
+}
+
+show_help() {
+    cat <<EOF
+super-man v${VERSION} — Manual práctico de Linux (Fedora / ASO)
+
+USO:
+  super-man                       Abre el manual completo (pulsa '/' para buscar, 'q' para salir)
+  super-man <tema o comando>      Filtra las secciones relacionadas (ej: super-man cuotas, super-man chmod)
+  super-man -s <texto>            Abre el manual completo saltando a la primera aparición de <texto>
+  super-man -l, --list            Lista todos los capítulos y secciones disponibles
+  super-man -u, --update          Actualiza el manual y el comando desde GitHub
+  super-man --set-repo <usr/repo> Configura tu repositorio de GitHub para --update
+  super-man --path                Muestra la ruta del archivo super-man.md activo
+  super-man -v, --version         Muestra la versión instalada
+  super-man -h, --help            Muestra esta ayuda
+
+CONTROLES DENTRO DEL MANUAL (igual que en man):
+  /palabra + Enter    Buscar cualquier texto (insensible a mayúsculas)
+  n / N               Ir a la siguiente / anterior coincidencia
+  Flechas / Espacio   Desplazarse arriba y abajo
+  g / G               Ir al principio / al final del documento
+  q                   Salir
+EOF
+}
+
+render_builtin_ansi() {
+    awk '
+    BEGIN {
+        in_code = 0
+        RESET   = "\033[0m"
+        BOLD    = "\033[1m"
+        DIM     = "\033[2m"
+        CYAN    = "\033[1;36m"
+        YELLOW  = "\033[1;33m"
+        GREEN   = "\033[1;32m"
+        MAGENTA = "\033[1;35m"
+        RED     = "\033[1;31m"
+        BLUE    = "\033[36m"
+        CODEBG  = "\033[96m"
+    }
+    function format_inline(line,    out, rest) {
+        # Resaltar código en línea `...`
+        out = ""
+        rest = line
+        while (match(rest, /`[^`]+`/)) {
+            out = out substr(rest, 1, RSTART - 1) CODEBG substr(rest, RSTART + 1, RLENGTH - 2) RESET
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+        line = out rest
+
+        # Resaltar negritas **...**
+        out = ""
+        rest = line
+        while (match(rest, /\*\*[^*]+\*\*/)) {
+            out = out substr(rest, 1, RSTART - 1) BOLD substr(rest, RSTART + 2, RLENGTH - 4) RESET
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+        return out rest
+    }
+    /^([[:space:]]*|>[[:space:]]*)```/ {
+        if (!in_code) {
+            in_code = 1
+            lang = $0
+            sub(/^([[:space:]]*|>[[:space:]]*)```/, "", lang)
+            if (lang != "") {
+                print DIM "── " lang " ────────────────────────────────────────────────────" RESET
+            } else {
+                print DIM "──────────────────────────────────────────────────────────────" RESET
+            }
+        } else {
+            in_code = 0
+            print DIM "──────────────────────────────────────────────────────────────" RESET
+        }
+        next
+    }
+    in_code {
+        code_line = $0
+        sub(/^>[[:space:]]?/, "", code_line)
+        if (code_line ~ /^[[:space:]]*#/) {
+            print "  " DIM code_line RESET
+        } else {
+            print "  " CODEBG code_line RESET
+        }
+        next
+    }
+    /^# / {
+        title = substr($0, 3)
+        gsub(/`/, "", title)
+        print ""
+        print CYAN "══════════════════════════════════════════════════════════════════════" RESET
+        print CYAN "  " title RESET
+        print CYAN "══════════════════════════════════════════════════════════════════════" RESET
+        next
+    }
+    /^## / {
+        title = substr($0, 4)
+        gsub(/`/, "", title)
+        print ""
+        print YELLOW "▶ " title RESET
+        print DIM "──────────────────────────────────────────────────────────────────────" RESET
+        next
+    }
+    /^### / {
+        title = substr($0, 5)
+        gsub(/`/, "", title)
+        print ""
+        print GREEN "▸ " title RESET
+        next
+    }
+    /^---+[[:space:]]*$/ {
+        print DIM "──────────────────────────────────────────────────────────────────────" RESET
+        next
+    }
+    /^>[[:space:]]*\[!(WARNING|CAUTION)\]/ {
+        print RED "  ⚠  ATENCIÓN" RESET
+        next
+    }
+    /^>[[:space:]]*\[!IMPORTANT\]/ {
+        print MAGENTA "  ★  IMPORTANTE" RESET
+        next
+    }
+    /^>[[:space:]]*\[!(TIP|NOTE)\]/ {
+        print GREEN "  💡 NOTA" RESET
+        next
+    }
+    /^>/ {
+        sub(/^>[[:space:]]?/, "", $0)
+        print BLUE "  │ " RESET format_inline($0)
+        next
+    }
+    /^\|/ {
+        if ($0 ~ /^\|[[:space:]:|-]+\|$/) {
+            print DIM $0 RESET
+        } else {
+            print format_inline($0)
+        }
+        next
+    }
+    {
+        print format_inline($0)
+    }
+    ' "$1"
+}
+
+display_markdown() {
+    local input_file="$1"
+    local initial_search="${2:-}"
+    local pager_args=(-R -i -M)
+
+    if [ -n "$initial_search" ]; then
+        pager_args+=("+/$initial_search")
+    fi
+
+    render_stream() {
+        if [ "${SUPERMAN_RENDERER:-auto}" != "builtin" ] && command -v glow >/dev/null 2>&1; then
+            local cols
+            cols="$(tput cols 2>/dev/null || echo 100)"
+            if [ "$cols" -gt 110 ] 2>/dev/null; then
+                cols=110
+            fi
+            CLICOLOR_FORCE=1 glow -s dark -w "$cols" "$input_file" </dev/null 2>/dev/null || render_builtin_ansi "$input_file"
+        elif [ "${SUPERMAN_RENDERER:-auto}" != "builtin" ] && command -v bat >/dev/null 2>&1; then
+            bat --style=plain --color=always --language=markdown "$input_file"
+        elif [ "${SUPERMAN_RENDERER:-auto}" != "builtin" ] && command -v batcat >/dev/null 2>&1; then
+            batcat --style=plain --color=always --language=markdown "$input_file"
+        else
+            render_builtin_ansi "$input_file"
+        fi
+    }
+
+    if [ -t 1 ] && command -v less >/dev/null 2>&1; then
+        render_stream | less "${pager_args[@]}"
+    elif [ -t 1 ] && command -v more >/dev/null 2>&1; then
+        render_stream | more
+    else
+        render_stream
+    fi
+}
+
+list_sections() {
+    local doc_file="$1"
+    awk '
+    BEGIN {
+        in_code = 0
+        CYAN   = "\033[1;36m"
+        YELLOW = "\033[1;33m"
+        RESET  = "\033[0m"
+    }
+    /^([[:space:]]*|>[[:space:]]*)```/ {
+        in_code = !in_code
+        next
+    }
+    !in_code && /^# / {
+        t = substr($0, 3)
+        gsub(/`/, "", t)
+        print ""
+        print CYAN t RESET
+    }
+    !in_code && /^## / {
+        t = substr($0, 4)
+        gsub(/`/, "", t)
+        print "  " YELLOW "•" RESET " " t
+    }
+    ' "$doc_file"
+}
+
+filter_doc() {
+    local doc_file="$1"
+    local query="$2"
+    local out_file="$3"
+
+    awk -v raw_query="$query" '
+    function normalize(s) {
+        gsub(/á|à|ä|â|Á|À|Ä|Â/, "a", s)
+        gsub(/é|è|ë|ê|É|È|Ë|Ê/, "e", s)
+        gsub(/í|ì|ï|î|Í|Ì|Ï|Î/, "i", s)
+        gsub(/ó|ò|ö|ô|Ó|Ò|Ö|Ô/, "o", s)
+        gsub(/ú|ù|ü|û|Ú|Ù|Ü|Û/, "u", s)
+        gsub(/ñ|Ñ/, "n", s)
+        return tolower(s)
+    }
+    function matches_all(text,    n_text, i) {
+        n_text = normalize(text)
+        for (i = 1; i <= n_terms; i++) {
+            if (index(n_text, terms[i]) == 0) {
+                return 0
+            }
+        }
+        return 1
+    }
+    BEGIN {
+        norm_q = normalize(raw_query)
+        n_terms = split(norm_q, terms, /[[:space:]]+/)
+        want_index = (index(norm_q, "indice") > 0 || index(norm_q, "chuleta") > 0)
+        in_code = 0
+        in_sec = 0
+        sec_idx = 0
+        chap_idx = 0
+        cur_chap = ""
+    }
+    /^([[:space:]]*|>[[:space:]]*)```/ {
+        in_code = !in_code
+        if (in_sec && sec_idx > 0) {
+            sec_body[sec_idx] = sec_body[sec_idx] $0 "\n"
+        }
+        if (chap_idx > 0) {
+            chap_body[chap_idx] = chap_body[chap_idx] $0 "\n"
+        }
+        next
+    }
+    !in_code && /^# / {
+        chap_idx++
+        chap_title[chap_idx] = $0
+        chap_body[chap_idx] = $0 "\n"
+        cur_chap = $0
+        in_sec = 0
+        next
+    }
+    !in_code && /^## / {
+        sec_idx++
+        sec_title[sec_idx] = $0
+        sec_chap[sec_idx] = cur_chap
+        sec_body[sec_idx] = $0 "\n"
+        in_sec = 1
+        if (chap_idx > 0) {
+            chap_body[chap_idx] = chap_body[chap_idx] "\n" $0 "\n"
+        }
+        next
+    }
+    {
+        if (in_sec && sec_idx > 0) {
+            sec_body[sec_idx] = sec_body[sec_idx] $0 "\n"
+        }
+        if (chap_idx > 0) {
+            chap_body[chap_idx] = chap_body[chap_idx] $0 "\n"
+        }
+    }
+    END {
+        found = 0
+        mode = ""
+
+        # Paso 1: Buscar en títulos de secciones (##)
+        for (i = 1; i <= sec_idx; i++) {
+            if (!want_index && sec_title[i] ~ /^## 0\./) continue
+            if (matches_all(sec_title[i])) {
+                res[++found] = sec_body[i]
+                res_chap[found] = sec_chap[i]
+                mode = "títulos de sección"
+            }
+        }
+
+        # Paso 2: Si no hubo coincidencia, buscar en capítulos (#)
+        if (found == 0) {
+            for (i = 1; i <= chap_idx; i++) {
+                if (matches_all(chap_title[i])) {
+                    res[++found] = chap_body[i]
+                    res_chap[found] = ""
+                    mode = "capítulo completo"
+                }
+            }
+        }
+
+        # Paso 3: Si tampoco hubo, buscar en el contenido de cada sección (##)
+        if (found == 0) {
+            for (i = 1; i <= sec_idx; i++) {
+                if (!want_index && sec_title[i] ~ /^## 0\./) continue
+                if (matches_all(sec_body[i])) {
+                    res[++found] = sec_body[i]
+                    res_chap[found] = sec_chap[i]
+                    mode = "contenido del manual"
+                }
+            }
+        }
+
+        if (found == 0) {
+            exit 1
+        }
+
+        print "> [!TIP]"
+        print "> **Filtro activo:** `" raw_query "` (" found " coincidencia(s) en " mode ") — Pulsa `/` para buscar dentro, `n`/`N` para navegar y `q` para salir."
+        print ""
+
+        last_chap = ""
+        for (i = 1; i <= found; i++) {
+            if (res_chap[i] != "" && res_chap[i] != last_chap) {
+                print res_chap[i]
+                print ""
+                last_chap = res_chap[i]
+            }
+            print res[i]
+        }
+    }
+    ' "$doc_file" > "$out_file"
+}
+
+set_repo() {
+    local new_repo="${1:-}"
+    if [ -z "$new_repo" ] || [[ "$new_repo" != */* ]]; then
+        echo "Uso: super-man --set-repo <usuario-github>/<nombre-repo>" >&2
+        echo "Ejemplo: super-man --set-repo miusuario/super-man" >&2
+        exit 1
+    fi
+
+    local target_cfg="$CONFIG_FILE"
+    if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+        target_cfg="/etc/super-man.conf"
+    else
+        mkdir -p "$CONFIG_DIR"
+    fi
+
+    cat > "$target_cfg" <<EOF
+SUPERMAN_REPO="${new_repo}"
+SUPERMAN_BRANCH="${BRANCH}"
+EOF
+    echo "Repositorio configurado correctamente: ${new_repo} (rama: ${BRANCH})"
+    echo "Guardado en: ${target_cfg}"
+}
+
+download_file() {
+    local url="$1"
+    local dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$url" -o "$dest"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$dest" "$url"
+    else
+        echo "Error: necesitas 'curl' o 'wget' instalado para actualizar por internet." >&2
+        return 1
+    fi
+}
+
+do_update() {
+    local doc_file="$1"
+
+    if [ "$REPO" = "TU-USUARIO/super-man" ]; then
+        echo "Error: todavía no has configurado tu repositorio de GitHub." >&2
+        echo "Ejecuta primero:" >&2
+        echo "  sudo super-man --set-repo <tu-usuario>/super-man" >&2
+        echo "O edita DEFAULT_REPO en el archivo bin/super-man antes de subirlo a GitHub." >&2
+        exit 1
+    fi
+
+    if [[ "$doc_file" == /usr/share/* ]] && [ ! -w "$doc_file" ]; then
+        echo "Parece instalado como paquete del sistema (/usr/share)." >&2
+        echo "Si lo instalaste con dnf, actualiza con: sudo dnf upgrade super-man" >&2
+        echo "Si quieres forzar actualización manual: sudo super-man --update" >&2
+        exit 1
+    fi
+
+    if [ ! -w "$doc_file" ] || [ ! -w "$SCRIPT_PATH" ]; then
+        echo "No tienes permisos de escritura sobre la instalación actual." >&2
+        echo "Ejecuta: sudo super-man --update" >&2
+        exit 1
+    fi
+
+    local base_url="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    TMP_CLEANUP="$tmp_dir"
+
+    echo "Actualizando super-man desde https://github.com/${REPO} (${BRANCH})..."
+
+    if ! download_file "${base_url}/docs/super-man.md" "${tmp_dir}/super-man.md"; then
+        echo "Error: no se pudo descargar docs/super-man.md desde ${base_url}" >&2
+        exit 1
+    fi
+
+    if ! download_file "${base_url}/bin/super-man" "${tmp_dir}/super-man"; then
+        echo "Error: no se pudo descargar bin/super-man desde ${base_url}" >&2
+        exit 1
+    fi
+
+    if [ ! -s "${tmp_dir}/super-man.md" ] || [ ! -s "${tmp_dir}/super-man" ]; then
+        echo "Error: los archivos descargados están vacíos. Se cancela la actualización." >&2
+        exit 1
+    fi
+
+    sed -i 's/\r$//' "${tmp_dir}/super-man" "${tmp_dir}/super-man.md"
+
+    cp "${tmp_dir}/super-man.md" "$doc_file"
+    cp "${tmp_dir}/super-man" "$SCRIPT_PATH"
+    chmod 755 "$SCRIPT_PATH"
+
+    echo "¡Listo! super-man actualizado correctamente."
+}
+
+main() {
+    case "${1:-}" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        -v|--version)
+            echo "super-man v${VERSION}"
+            exit 0
+            ;;
+        --set-repo)
+            set_repo "${2:-}"
+            exit 0
+            ;;
+    esac
+
+    local doc_file
+    if ! doc_file="$(find_doc)"; then
+        echo "Error: no se encontró el archivo 'super-man.md'." >&2
+        echo "Vuelve a ejecutar ./install.sh desde la carpeta del proyecto." >&2
+        exit 1
+    fi
+
+    case "${1:-}" in
+        "")
+            display_markdown "$doc_file"
+            ;;
+        --path)
+            echo "$doc_file"
+            ;;
+        -l|--list)
+            list_sections "$doc_file"
+            ;;
+        -u|--update)
+            do_update "$doc_file"
+            ;;
+        -s|--search)
+            shift
+            if [ $# -eq 0 ]; then
+                echo "Uso: super-man -s <texto>" >&2
+                exit 1
+            fi
+            display_markdown "$doc_file" "$*"
+            ;;
+        *)
+            local query="$*"
+            local tmp_file
+            tmp_file="$(mktemp)"
+            TMP_CLEANUP="$tmp_file"
+
+            if filter_doc "$doc_file" "$query" "$tmp_file"; then
+                display_markdown "$tmp_file"
+            else
+                echo "No se encontraron apuntes relacionados con: '${query}'" >&2
+                echo "Prueba 'super-man -l' para ver todos los temas o 'super-man' y pulsa '/' para buscar." >&2
+                exit 1
+            fi
+            ;;
+    esac
+}
+
+main "$@"
