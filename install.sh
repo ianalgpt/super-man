@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-DEFAULT_REPO="TU-USUARIO/super-man"
+DEFAULT_REPO="ianalgpt/super-man"
 DEFAULT_BRANCH="main"
 
 REPO="${SUPERMAN_REPO:-$DEFAULT_REPO}"
